@@ -1,0 +1,233 @@
+use anchor_lang::prelude::*;
+use anchor_spl::associated_token::AssociatedToken;
+use anchor_spl::token_interface::{
+    mint_to_checked,
+    Mint,
+    MintToChecked,
+    TokenAccount,
+    TokenInterface,
+};
+use mpl_core::ID as MPL_CORE_ID;
+use mpl_core::accounts::{BaseAssetV1, BaseCollectionV1};
+use mpl_core::fetch_plugin;
+use mpl_core::instructions::UpdatePluginV1CpiBuilder;
+use mpl_core::types::{Attribute, Attributes, Plugin, PluginType, UpdateAuthority};
+
+use crate::constants::*;
+use crate::error::StakingError;
+use crate::state::ConfigCollection;
+
+#[derive(Accounts)]
+pub struct ClaimRewards<'info> {
+    // The NFT owner claiming their staking rewards
+    #[account(mut)]
+    pub owner: Signer<'info>,
+    // PDA that controls the collection and updates NFT attributes
+    #[account(
+        seeds = [AUTHORITY_SEED, collection.key().as_ref()],
+        bump,
+    )]
+    pub update_authority: SystemAccount<'info>,
+    // Staking rules for this collection, and mint authority for rewards_mint
+    #[account(
+        seeds = [CONFIG_SEED, collection.key().as_ref()],
+        bump = config.config_bump,
+    )]
+    pub config: Account<'info, ConfigCollection>,
+    // Reward token mint (mut because minting increases total supply)
+    #[account(
+        mut,
+        seeds = [REWARDS_SEED, config.key().as_ref()],
+        bump = config.rewards_bump,
+        mint::token_program = token_program,
+    )]
+    pub rewards_mint: InterfaceAccount<'info, Mint>,
+    // User's token wallet for receiving reward tokens (created if missing)
+    #[account(
+        init_if_needed,
+        payer = owner,
+        associated_token::mint = rewards_mint,
+        associated_token::authority = owner,
+        associated_token::token_program = token_program,
+    )]
+    pub owner_rewards_ata: InterfaceAccount<'info, TokenAccount>,
+    /// CHECK: Owned by Metaplex Core; unpacked and verified in claim_rewards
+    #[account(
+        mut,
+        owner = MPL_CORE_ID,
+    )]
+    pub asset: UncheckedAccount<'info>,
+    /// CHECK: Owned by Metaplex Core; writable because Core's UpdatePluginV1 requires it
+    #[account(
+        mut,
+        owner = MPL_CORE_ID,
+    )]
+    pub collection: UncheckedAccount<'info>,
+    /// CHECK: checked by the address constraint to be the Metaplex Core program
+    #[account(address = MPL_CORE_ID)]
+    pub mpl_core_program: UncheckedAccount<'info>,
+    pub token_program: Interface<'info, TokenInterface>,
+    pub associated_token_program: Program<'info, AssociatedToken>,
+    pub system_program: Program<'info, System>,
+}
+
+impl<'info> ClaimRewards<'info> {
+    pub fn claim_rewards(&mut self, bumps: &ClaimRewardsBumps) -> Result<()> {
+
+        // ******* 
+        // OWNERSHIP AND SET UP
+        // ******* 
+
+        // Verify NFT owner, collection membership, and collection update authority
+        let base_asset = BaseAssetV1::try_from(&self.asset.to_account_info())?;
+        require!(
+            base_asset.owner == self.owner.key(),
+            StakingError::InvalidOwner
+        );
+        require!(
+            base_asset.update_authority == UpdateAuthority::Collection(self.collection.key()),
+            StakingError::InvalidAuthority
+        );
+        let base_collection = BaseCollectionV1::try_from(&self.collection.to_account_info())?;
+        require!(
+            base_collection.update_authority == self.update_authority.key(),
+            StakingError::InvalidAuthority
+        );
+
+        let seed_bytes = self.collection.key();
+        let signer_seeds: &[&[&[u8]]] = &[&[
+            AUTHORITY_SEED,
+            seed_bytes.as_ref(),
+            &[bumps.update_authority],
+        ]];
+        let current_time = Clock::get()?.unix_timestamp;
+
+        // *******
+        // FETCHING THE NFT ATTRIBUTES
+        // *******
+
+        // Read the NFT's Attributes plugin — fail if it was never staked
+        let (_, attrs, _) = fetch_plugin::<BaseAssetV1, Attributes>(
+            &self.asset.to_account_info(),
+            PluginType::Attributes,
+        )
+        .map_err(|_| StakingError::NotStaked)?;
+
+        // *******
+        // READING EACH ATTRIBUTE
+        // *******
+
+        // Confirm staked == "true", read staked_at and last_claimed_at, keep everything else
+        let mut attribute_list: Vec<Attribute> = Vec::new();
+        let mut is_staked = false;
+        let mut staked_at_value: Option<String> = None;
+        let mut last_claimed_at_value: Option<String> = None;
+
+        for attribute in attrs.attribute_list {
+            match attribute.key.as_str() {
+                "staked" => {
+                    require!(attribute.value == "true", StakingError::NotStaked);
+                    is_staked = true;
+                    attribute_list.push(attribute);
+                }
+                "staked_at" => {
+                    staked_at_value = Some(attribute.value.clone());
+                    attribute_list.push(attribute);
+                }
+                "last_claimed_at" => {
+                    last_claimed_at_value = Some(attribute.value);
+                }
+                _ => {
+                    attribute_list.push(attribute);
+                }
+            }
+        }
+
+        require!(is_staked, StakingError::NotStaked);
+
+        // *******
+        // CALCULATING CLAIMABLE DAYS
+        // *******
+
+        let staked_at_timestamp = staked_at_value
+            .ok_or(StakingError::InvalidTimestamp)?
+            .parse::<i64>()
+            .map_err(|_| StakingError::InvalidTimestamp)?;
+
+        // Measure claimable days from last_claimed_at (or staked_at if never claimed before)
+        let reward_start_timestamp = match last_claimed_at_value {
+            Some(val) if val != "0" => val
+                .parse::<i64>()
+                .map_err(|_| StakingError::InvalidTimestamp)?,
+            _ => staked_at_timestamp,
+        };
+
+        let elapsed_seconds = current_time
+            .checked_sub(reward_start_timestamp)
+            .ok_or(StakingError::InvalidTimestamp)?;
+        let claimable_days = elapsed_seconds
+            .checked_div(SECONDS_PER_DAY)
+            .ok_or(StakingError::InvalidTimestamp)?;
+
+        require!(claimable_days > 0, StakingError::NoRewardsToClaim);
+
+        // *******
+        // UPDATING LAST CLAIMED AT ON-CHAIN
+        // *******
+
+        // Advance last_claimed_at by exact full days claimed (keeps any partial-day progress)
+        let claimed_seconds = claimable_days
+            .checked_mul(SECONDS_PER_DAY)
+            .ok_or(StakingError::Overflow)?;
+        let new_last_claimed_at = reward_start_timestamp
+            .checked_add(claimed_seconds)
+            .ok_or(StakingError::Overflow)?;
+
+        attribute_list.push(Attribute {
+            key: "last_claimed_at".to_string(),
+            value: new_last_claimed_at.to_string(),
+        });
+
+        // Update NFT attributes (NFT stays staked and frozen)
+        UpdatePluginV1CpiBuilder::new(&self.mpl_core_program.to_account_info())
+            .asset(&self.asset.to_account_info())
+            .collection(Some(&self.collection.to_account_info()))
+            .payer(&self.owner.to_account_info())
+            .authority(Some(&self.update_authority.to_account_info()))
+            .system_program(&self.system_program.to_account_info())
+            .plugin(Plugin::Attributes(Attributes { attribute_list }))
+            .invoke_signed(signer_seeds)?;
+
+        // *******
+        // MINTING REWARD TOKENS
+        // *******
+
+        // Mint accumulated reward tokens to the user's ATA, signed by config PDA
+        let claimable_days_u64 =
+            u64::try_from(claimable_days).map_err(|_| StakingError::InvalidTimestamp)?;
+        let reward_amount = claimable_days_u64
+            .checked_mul(self.config.daily_reward_rate)
+            .ok_or(StakingError::Overflow)?;
+
+        if reward_amount > 0 {
+            let config_signer_seeds: &[&[&[u8]]] = &[&[
+                CONFIG_SEED,
+                seed_bytes.as_ref(),
+                &[self.config.config_bump],
+            ]];
+
+            let cpi_ctx = CpiContext::new_with_signer(
+                self.token_program.key(),
+                MintToChecked {
+                    mint: self.rewards_mint.to_account_info(),
+                    to: self.owner_rewards_ata.to_account_info(),
+                    authority: self.config.to_account_info(),
+                },
+                config_signer_seeds,
+            );
+            mint_to_checked(cpi_ctx, reward_amount, self.rewards_mint.decimals)?;
+        }
+
+        Ok(())
+    }
+}

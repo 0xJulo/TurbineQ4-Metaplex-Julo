@@ -118,10 +118,11 @@ impl<'info> Unstake<'info> {
         )
         .map_err(|_| StakingError::NotStaked)?;
 
-        // Check staked == "true", read staked_at, and reset both while keeping other attributes
+        // Check staked == "true", read staked_at and last_claimed_at, and reset them
         let mut attribute_list: Vec<Attribute> = Vec::new();
         let mut is_staked = false;
         let mut staked_at_value: Option<String> = None;
+        let mut last_claimed_at_value: Option<String> = None;
 
         for attribute in attrs.attribute_list {
             match attribute.key.as_str() {
@@ -131,6 +132,9 @@ impl<'info> Unstake<'info> {
                 }
                 "staked_at" => {
                     staked_at_value = Some(attribute.value);
+                }
+                "last_claimed_at" => {
+                    last_claimed_at_value = Some(attribute.value);
                 }
                 _ => {
                     attribute_list.push(attribute);
@@ -145,18 +149,32 @@ impl<'info> Unstake<'info> {
             .parse::<i64>()
             .map_err(|_| StakingError::InvalidTimestamp)?;
 
-        // Check that enough full days have passed since staking
-        let elapsed_seconds = current_time
+        // Check that enough full days have passed since initial stake
+        let total_elapsed = current_time
             .checked_sub(staked_at_timestamp)
             .ok_or(StakingError::InvalidTimestamp)?;
-        let staked_days = elapsed_seconds
+        let total_staked_days = total_elapsed
             .checked_div(SECONDS_PER_DAY)
             .ok_or(StakingError::InvalidTimestamp)?;
 
         require!(
-            staked_days >= self.config.min_days_staked as i64,
+            total_staked_days >= self.config.min_days_staked as i64,
             StakingError::FreezePeriodNotElapsed
         );
+
+        // Calculate unpaid reward days since last_claimed_at (or staked_at if never claimed)
+        let reward_start_timestamp = match last_claimed_at_value {
+            Some(val) if val != "0" => val
+                .parse::<i64>()
+                .map_err(|_| StakingError::InvalidTimestamp)?,
+            _ => staked_at_timestamp,
+        };
+        let unpaid_elapsed = current_time
+            .checked_sub(reward_start_timestamp)
+            .ok_or(StakingError::InvalidTimestamp)?;
+        let unpaid_days = unpaid_elapsed
+            .checked_div(SECONDS_PER_DAY)
+            .ok_or(StakingError::InvalidTimestamp)?;
 
         // Reset staking attributes on the NFT
         attribute_list.push(Attribute {
@@ -165,6 +183,10 @@ impl<'info> Unstake<'info> {
         });
         attribute_list.push(Attribute {
             key: "staked_at".to_string(),
+            value: "0".to_string(),
+        });
+        attribute_list.push(Attribute {
+            key: "last_claimed_at".to_string(),
             value: "0".to_string(),
         });
 
@@ -227,10 +249,10 @@ impl<'info> Unstake<'info> {
             }))
             .invoke_signed(signer_seeds)?;
 
-        // Calculate reward tokens: staked_days * daily_reward_rate
-        let staked_days_u64 = u64::try_from(staked_days)
+        // Calculate reward tokens: unpaid_days * daily_reward_rate
+        let unpaid_days_u64 = u64::try_from(unpaid_days)
             .map_err(|_| StakingError::InvalidTimestamp)?;
-        let reward_amount = staked_days_u64
+        let reward_amount = unpaid_days_u64
             .checked_mul(self.config.daily_reward_rate)
             .ok_or(StakingError::Overflow)?;
 

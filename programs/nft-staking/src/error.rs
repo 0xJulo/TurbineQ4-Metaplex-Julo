@@ -16,4 +16,6 @@ pub enum StakingError {
     InvalidTimestamp,
     #[msg("Minimum staking period has not elapsed")]
     FreezePeriodNotElapsed,
+    #[msg("No rewards available to claim yet")]
+    NoRewardsToClaim,
 }

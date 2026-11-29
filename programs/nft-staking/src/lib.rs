@@ -43,4 +43,8 @@ pub mod nft_staking {
     pub fn unstake(ctx: Context<Unstake>) -> Result<()> {
         ctx.accounts.unstake_asset(&ctx.bumps)
     }
+
+    pub fn claim_rewards(ctx: Context<ClaimRewards>) -> Result<()> {
+        ctx.accounts.claim_rewards(&ctx.bumps)
+    }
 }

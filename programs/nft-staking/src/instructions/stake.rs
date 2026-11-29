@@ -122,7 +122,7 @@ impl<'info> Stake<'info> {
                 for attribute in attrs.attribute_list {
                     if attribute.key == "staked" {
                         require!(attribute.value == "false", StakingError::AlreadyStaked);
-                    } else if attribute.key != "staked_at" {
+                    } else if attribute.key != "staked_at" && attribute.key != "last_claimed_at" {
                         attribute_list.push(attribute);
                     }
                 }

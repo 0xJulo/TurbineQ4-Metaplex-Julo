@@ -4,6 +4,7 @@ use mpl_core::accounts::{BaseAssetV1, BaseCollectionV1};
 use mpl_core::types::{
     Attributes, 
     Attribute, 
+    BurnDelegate,
     FreezeDelegate,
     Plugin, 
     PluginType, 
@@ -173,6 +174,24 @@ impl<'info> Stake<'info> {
                     .plugin(Plugin::FreezeDelegate(FreezeDelegate { frozen: true }))
                     .invoke_signed(signer_seeds)?;
             }
+        }
+
+        // Attach BurnDelegate so our update_authority PDA can burn the NFT if the owner calls burn_staked_nft
+        if fetch_plugin::<BaseAssetV1, BurnDelegate>(
+            &self.asset.to_account_info(),
+            PluginType::BurnDelegate,
+        )
+        .is_err()
+        {
+            AddPluginV1CpiBuilder::new(&self.mpl_core_program.to_account_info())
+                .asset(&self.asset.to_account_info())
+                .collection(Some(&self.collection.to_account_info()))
+                .payer(&self.owner.to_account_info())
+                .authority(Some(&self.owner.to_account_info()))
+                .system_program(&self.system_program.to_account_info())
+                .plugin(Plugin::BurnDelegate(BurnDelegate {}))
+                .init_authority(PluginAuthority::UpdateAuthority)
+                .invoke()?;
         }
 
         // Track how many NFTs are currently staked in this collection

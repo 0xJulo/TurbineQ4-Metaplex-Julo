@@ -12,6 +12,7 @@ use mpl_core::accounts::{BaseAssetV1, BaseCollectionV1};
 use mpl_core::types::{
     Attributes,
     Attribute,
+    BurnDelegate,
     FreezeDelegate,
     Plugin,
     PluginType,
@@ -19,6 +20,7 @@ use mpl_core::types::{
 };
 use mpl_core::fetch_plugin;
 use mpl_core::instructions::{
+    RemovePluginV1CpiBuilder,
     UpdateCollectionPluginV1CpiBuilder,
     UpdatePluginV1CpiBuilder,
 };
@@ -208,6 +210,23 @@ impl<'info> Unstake<'info> {
             .system_program(&self.system_program.to_account_info())
             .plugin(Plugin::FreezeDelegate(FreezeDelegate { frozen: false }))
             .invoke_signed(signer_seeds)?;
+
+        // Remove BurnDelegate so our program gives up burn permission after unstaking
+        if fetch_plugin::<BaseAssetV1, BurnDelegate>(
+            &self.asset.to_account_info(),
+            PluginType::BurnDelegate,
+        )
+        .is_ok()
+        {
+            RemovePluginV1CpiBuilder::new(&self.mpl_core_program.to_account_info())
+                .asset(&self.asset.to_account_info())
+                .collection(Some(&self.collection.to_account_info()))
+                .payer(&self.owner.to_account_info())
+                .authority(Some(&self.owner.to_account_info()))
+                .system_program(&self.system_program.to_account_info())
+                .plugin_type(PluginType::BurnDelegate)
+                .invoke()?;
+        }
 
         // Decrement total_staked on the Collection's Attributes plugin
         let (_, collection_attrs, _) = fetch_plugin::<BaseCollectionV1, Attributes>(

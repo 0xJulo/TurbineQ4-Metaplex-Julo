@@ -33,6 +33,54 @@ export const ONE_TOKEN = 1_000_000;
 export const DAILY_REWARD_RATE = 10 * ONE_TOKEN; // 10 reward tokens per day
 export const BURN_BONUS_MULTIPLIER = 10; // matches constants.rs
 export const SECONDS_PER_DAY = 86_400;
+export const CRANK_REWARD_LAMPORTS = 10_000_000; // 0.01 SOL (matches constants.rs)
+
+// Derive the static Oracle and reward_vault PDAs (shared across collections).
+export function getOracleAddresses() {
+  const [oracle] = anchor.web3.PublicKey.findProgramAddressSync(
+    [Buffer.from("oracle")],
+    program.programId
+  );
+  const [rewardVault] = anchor.web3.PublicKey.findProgramAddressSync(
+    [Buffer.from("reward_vault")],
+    program.programId
+  );
+  return { oracle, rewardVault };
+}
+
+// Jump Surfpool's on-chain clock forward to the next occurrence of hourUtc:minuteUtc UTC.
+export async function jumpToNextUtcTime(
+  hourUtc: number,
+  minuteUtc = 0
+): Promise<void> {
+  const slot = await provider.connection.getSlot();
+  const currentBlockTime = await provider.connection.getBlockTime(slot);
+  const baseSeconds = currentBlockTime ?? Math.floor(Date.now() / 1000);
+
+  const dayStart = baseSeconds - (baseSeconds % SECONDS_PER_DAY);
+  let targetSeconds = dayStart + hourUtc * 3600 + minuteUtc * 60 + 30;
+  if (targetSeconds <= baseSeconds + 60) {
+    targetSeconds += SECONDS_PER_DAY;
+  }
+
+  const rpcResponse = await fetch(provider.connection.rpcEndpoint, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "surfnet_timeTravel",
+      params: [{ absoluteTimestamp: targetSeconds * 1000 }],
+    }),
+  });
+
+  const result = (await rpcResponse.json()) as { error?: unknown };
+  if (result.error) {
+    throw new Error(`Time travel failed: ${JSON.stringify(result.error)}`);
+  }
+
+  await new Promise((resolve) => setTimeout(resolve, 600));
+}
 
 export type StakingContext = {
   collectionKeypair: anchor.web3.Keypair;

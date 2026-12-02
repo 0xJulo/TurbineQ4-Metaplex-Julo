@@ -80,10 +80,19 @@ The program is written from scratch, using the tutor's reference Core staking pr
 - Decrements `"total_staked"` on the collection by `1`
 - Mints a one-time burn bonus (`BURN_BONUS_MULTIPLIER * daily_reward_rate`, 10x daily rate) plus any unpaid daily rewards to `owner_rewards_ata`, signed by `config`
 
-### **Step 9:** Testing with TypeScript, Mocha and Surfpool
+### **Step 9:** Oracle plugin for time-based transfers (optional task)
 
-- Tests are TypeScript + Mocha run against Surfpool (which forks Metaplex Core from mainnet and supports `surfnet_timeTravel` for advancing days on-chain)
-- One independent test file per instruction, sharing helpers in `tests/helpers/setup.ts` (`getStakingAddresses`, instruction wrappers, `advanceDays`, `readCoreAttribute`, `getTokenBalance`, and `expectStakingError`):
+- `src/state.rs` adds `Oracle` (with `validation: OracleValidation` placed as the first field so Metaplex Core can read it right after Anchor's 8-byte discriminator using `ValidationResultsOffset::Anchor`), plus `bump` and `vault_bump`
+- `src/constants.rs` adds `ORACLE_SEED`, `REWARD_VAULT_SEED`, `OPEN_HOUR_UTC` (`9`), `CLOSE_HOUR_UTC` (`17`), `CRANK_WINDOW_SECONDS` (`600`, 10 minutes), and `CRANK_REWARD_LAMPORTS` (`10_000_000`, 0.01 SOL)
+- `src/instructions/create_oracle.rs` initializes the static `oracle` PDA (`["oracle"]`) based on the current UTC hour (`9:00–17:00 UTC` → `Pass`, otherwise `Rejected`) and funds the `reward_vault` SOL PDA (`["reward_vault"]`)
+- `src/instructions/add_oracle_plugin.rs` attaches Metaplex Core's Oracle external plugin adapter (`AddCollectionExternalPluginAdapterV1CpiBuilder`) to a collection, checking `HookableLifecycleEvent::Transfer` only with `CAN_REJECT` (`flags = 4`) and `ValidationResultsOffset::Anchor`
+- `src/instructions/update_oracle.rs` is permissionless: anyone can call it to update `oracle.validation.transfer` from the on-chain UTC clock, earning `0.01 SOL` from `reward_vault` when their call actually flips the state within 10 minutes of 9AM or 5PM UTC
+- `src/instructions/transfer_nft.rs` verifies NFT ownership and collection membership, then CPIs into `TransferV1CpiBuilder` passing `oracle` as a read-only remaining account so Metaplex Core enforces open/closed transfer hours
+
+### **Step 10:** Testing with TypeScript, Mocha and Surfpool
+
+- Tests are TypeScript + Mocha run against Surfpool (which forks Metaplex Core from mainnet and supports `surfnet_timeTravel` for advancing days and exact UTC times on-chain)
+- One independent test file per instruction, sharing helpers in `tests/helpers/setup.ts` (`getStakingAddresses`, `getOracleAddresses`, instruction wrappers, `advanceDays`, `jumpToNextUtcTime`, `readCoreAttribute`, `getTokenBalance`, and `expectStakingError`):
   - `tests/create_collection.ts`: happy path checking Core ownership & `update_authority` PDA, plus wrong seeds (`ConstraintSeeds`)
   - `tests/mint_nft.ts`: happy path checking Core ownership & owner pubkey, plus non-Core collection (`ConstraintOwner`)
   - `tests/initialize_config.ts`: happy path checking every `ConfigCollection` field and `rewards_mint` settings, plus non-Core collection (`ConstraintOwner`)
@@ -91,6 +100,7 @@ The program is written from scratch, using the tutor's reference Core staking pr
   - `tests/claim_rewards.ts`: `NotStaked`, `NoRewardsToClaim` before 1 day, happy path after 2 days checking exact token balance (`2 * daily_reward_rate`) while NFT stays staked and `"total_staked"` stays `1`, immediate re-claim blocked (`NoRewardsToClaim`), and `InvalidOwner`
   - `tests/unstake.ts`: `NotStaked`, `FreezePeriodNotElapsed` before `min_days_staked`, `InvalidOwner`, claiming mid-lock then unstaking after lock without double-paying (`4 * daily_reward_rate` total, attributes reset, `"total_staked"` back to `0`), plus re-staking the same NFT
   - `tests/burn_staked_nft.ts`: `NotStaked`, `InvalidOwner`, and happy path after 2 days checking exact reward balance (`12 * daily_reward_rate`), `"total_staked"` back to `0`, and burned Core asset tombstone (`Key::Uninitialized`)
+  - `tests/oracle.ts`: initializes `Oracle` and funds `reward_vault`, cranks to `Rejected` at 17:02 UTC paying `0.01 SOL` to a permissionless caller (no second payout when already updated), confirms Core blocks `transfer_nft` outside open hours, cranks back to `Pass` at 09:02 UTC paying a permissionless caller, confirms `transfer_nft` updates the owner during open hours, and rejects non-owner transfers (`InvalidOwner`)
 
 ## Running the tests
 
@@ -100,11 +110,11 @@ Start Surfpool in one terminal:
 surfpool start --no-tui --no-deploy --no-studio
 ```
 
-Then build, deploy, and run all 24 tests in another terminal:
+Then build, deploy, and run all 31 tests in another terminal:
 
 ```bash
 npm install
 anchor test --skip-local-validator
 ```
 
-All 24 tests passing across 7 test files.
+All 31 tests passing across 8 test files.

@@ -51,4 +51,12 @@ pub mod nft_staking {
     pub fn burn_staked_nft(ctx: Context<BurnStakedNft>) -> Result<()> {
         ctx.accounts.burn_staked_nft(&ctx.bumps)
     }
+
+    pub fn create_oracle(
+        ctx: Context<CreateOracle>,
+        initial_vault_lamports: u64,
+    ) -> Result<()> {
+        ctx.accounts
+            .create_oracle(initial_vault_lamports, &ctx.bumps)
+    }
 }

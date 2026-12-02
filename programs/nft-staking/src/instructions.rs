@@ -6,6 +6,7 @@ pub mod create_oracle;
 pub mod initialize_config;
 pub mod mint_nft;
 pub mod stake;
+pub mod transfer_nft;
 pub mod unstake;
 pub mod update_oracle;
 
@@ -17,5 +18,6 @@ pub use create_oracle::*;
 pub use initialize_config::*;
 pub use mint_nft::*;
 pub use stake::*;
+pub use transfer_nft::*;
 pub use unstake::*;
 pub use update_oracle::*;

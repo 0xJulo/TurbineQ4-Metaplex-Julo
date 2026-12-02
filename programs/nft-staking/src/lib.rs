@@ -67,4 +67,8 @@ pub mod nft_staking {
     pub fn update_oracle(ctx: Context<UpdateOracle>) -> Result<()> {
         ctx.accounts.update_oracle()
     }
+
+    pub fn transfer_nft(ctx: Context<TransferNft>) -> Result<()> {
+        ctx.accounts.transfer_nft()
+    }
 }

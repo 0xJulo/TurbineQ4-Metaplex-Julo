@@ -59,4 +59,12 @@ pub mod nft_staking {
         ctx.accounts
             .create_oracle(initial_vault_lamports, &ctx.bumps)
     }
+
+    pub fn add_oracle_plugin(ctx: Context<AddOraclePlugin>) -> Result<()> {
+        ctx.accounts.add_oracle_plugin(&ctx.bumps)
+    }
+
+    pub fn update_oracle(ctx: Context<UpdateOracle>) -> Result<()> {
+        ctx.accounts.update_oracle()
+    }
 }
